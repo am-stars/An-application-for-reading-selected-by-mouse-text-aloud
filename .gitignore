@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# 测试与运行时产物
+*.log
+
+# IDE
+.idea/
+.vscode/

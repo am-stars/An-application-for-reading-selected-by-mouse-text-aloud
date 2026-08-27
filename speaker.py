@@ -1,0 +1,163 @@
+"""TTS 朗读器：基于 Windows SAPI SpVoice。
+
+- 独立 COM 线程：SAPI 的 COM 接口必须始终在同一线程使用，
+  外部（UI / 监听线程）只通过线程安全的方法交互。
+- 中英文自动检测并切换语音（中文优先用 Huihui，英文用 Zira）。
+- 新朗读会立即打断旧朗读；stop() 可随时停止。
+- 语速 / 音量在每次朗读前从 settings 读取，改动即时生效。
+"""
+
+import logging
+import threading
+import time
+
+import pythoncom
+import win32com.client
+
+log = logging.getLogger("speaker")
+
+SVSFLAGS_ASYNC = 1
+SVSFPurgeBeforeSpeak = 2
+
+STATE_IDLE = "idle"
+STATE_SPEAKING = "speaking"
+STATE_STOPPED = "stopped"
+
+
+def detect_language(text):
+    """极简语言检测：有中文字符按中文读，纯 ASCII 字母按英文读。
+
+    SAPI 的中文语音可以直接朗读夹杂的英文单词，因此混合文本统一走中文。
+    """
+    cjk = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
+    latin = sum(1 for c in text if c.isascii() and c.isalpha())
+    if cjk == 0 and latin > 0:
+        return "en"
+    return "zh"
+
+
+class Speaker:
+    """朗读器。用法：speaker.speak("你好") / speaker.stop()"""
+
+    def __init__(self, settings, on_state=None):
+        """
+        :param settings: Settings 实例，朗读时实时读取 rate / volume / max_chars
+        :param on_state: 回调 on_state(state, text)。state 为
+                         STATE_SPEAKING / STATE_IDLE / STATE_STOPPED。
+                         回调在 TTS 线程执行，UI 侧需自行转线程。
+        """
+        self.settings = settings
+        self.on_state = on_state
+
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._queue = []      # 最多保留 1 条待朗读文本
+        self._gen = 0         # 代际号：每次请求自增，使旧朗读失效
+
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="tts-worker")
+        self._thread.start()
+
+    # ---------- 对外接口（线程安全） ----------
+
+    def speak(self, text):
+        text = (text or "").strip()[: int(self.settings["max_chars"])]
+        if not text:
+            return
+        with self._cv:
+            self._gen += 1
+            self._queue = [text]
+            self._cv.notify_all()
+
+    def stop(self):
+        with self._cv:
+            self._gen += 1        # 使当前朗读失效（TTS 线程会执行 Skip）
+            self._queue.clear()
+            self._cv.notify_all()
+
+    # ---------- 内部实现 ----------
+
+    def _notify(self, state, text=""):
+        if self.on_state:
+            try:
+                self.on_state(state, text)
+            except Exception:  # 回调异常不能影响 TTS 线程
+                log.exception("on_state callback failed")
+
+    def _run(self):
+        pythoncom.CoInitialize()
+        try:
+            voice = win32com.client.Dispatch("SAPI.SpVoice")
+            voices = self._collect_voices(voice)
+            log.info("SAPI voices: %s", voices)
+            while True:
+                with self._cv:
+                    while not self._queue:
+                        self._cv.wait()
+                    text = self._queue.pop(0)
+                    gen = self._gen
+
+                self._speak_once(voice, voices, text, gen)
+        finally:
+            pythoncom.CoUninitialize()
+
+    @staticmethod
+    def _collect_voices(voice):
+        """收集可用语音，返回 {"zh": index, "en": index}。"""
+        found = {}
+        try:
+            vs = voice.GetVoices()
+            for i in range(vs.Count):
+                desc = vs.Item(i).GetDescription() or ""
+                name = (vs.Item(i).GetAttribute("Name") or "")
+                blob = f"{desc} {name}".lower()
+                if "chinese" in blob or "中文" in desc or "zh" in blob.lower():
+                    found.setdefault("zh", i)
+                elif "english" in blob:
+                    found.setdefault("en", i)
+        except Exception:
+            log.exception("collect voices failed")
+        return found
+
+    def _speak_once(self, voice, voices, text, gen):
+        lang = detect_language(text)
+        try:
+            voice.Rate = int(self.settings["rate"])
+            voice.Volume = int(self.settings["volume"])
+            idx = voices.get(lang)
+            if idx is not None:
+                voice.Voice = voice.GetVoices().Item(idx)
+        except Exception:
+            log.exception("apply voice settings failed")
+
+        self._notify(STATE_SPEAKING, text)
+        try:
+            # 异步 + 清除旧队列；之后轮询完成状态或打断信号
+            voice.Speak(text, SVSFLAGS_ASYNC | SVSFPurgeBeforeSpeak)
+        except Exception:
+            log.exception("Speak failed")
+            self._notify(STATE_IDLE)
+            return
+
+        interrupted = False
+        deadline = time.monotonic() + 600  # 超长文本保底，避免永久挂起
+        while time.monotonic() < deadline:
+            with self._lock:
+                stale = self._gen != gen
+            if stale:
+                try:
+                    voice.Skip("Sentence", 0x7FFFFFFF)
+                except Exception:
+                    log.exception("Skip failed")
+                interrupted = True
+                break
+            try:
+                # True = 本次朗读已自然完成（每轮最多阻塞 40ms 以响应打断）
+                if voice.WaitUntilDone(40):
+                    break
+            except Exception:
+                log.exception("WaitUntilDone failed")
+                break
+            time.sleep(0.01)
+
+        self._notify(STATE_STOPPED if interrupted else STATE_IDLE)
