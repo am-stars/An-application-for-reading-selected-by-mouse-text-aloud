@@ -3,18 +3,26 @@
 用鼠标选中文本，立即自动朗读的 Windows 桌面小工具。
 看文档、读代码、查资料时，选中即读，解放眼睛。
 
-## 快速开始
+## 安装（推荐）
 
-双击 `启动划词朗读.bat` 即可后台运行（推荐）。
+从 [GitHub Releases](https://github.com/am-stars/An-application-for-reading-selected-by-mouse-text-aloud/releases)
+下载 `SelectToSpeak-Setup-1.0.0.exe`，双击安装即可：
 
-或命令行启动：
+- 安装到用户目录（`%LocalAppData%\SelectToSpeak`），**无需管理员权限**
+- 可选创建桌面快捷方式、开机自启
+- 自带卸载程序：设置 → 应用，或开始菜单「卸载 划词朗读」
+- 重复运行安装包会覆盖升级，用户配置（`%APPDATA%\SelectToSpeak`）不受影响
+
+## 快速开始（源码方式）
+
+双击 `启动划词朗读.bat`，或命令行启动：
 
 ```bash
 .venv\Scripts\python.exe app.py        # 带控制台（调试）
 .venv\Scripts\pythonw.exe app.py       # 后台运行
 ```
 
-首次使用需安装依赖（已完成）：
+源码运行需先安装依赖：
 
 ```bash
 python -m venv .venv

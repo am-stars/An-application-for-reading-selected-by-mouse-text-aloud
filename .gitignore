@@ -8,6 +8,14 @@ venv/
 # 测试与运行时产物
 *.log
 
+# PyInstaller 构建产物
+build/
+dist/
+
+# 本地构建工具（Inno Setup 安装副本）与中间产物
+build-assets/*
+!build-assets/app.ico
+
 # IDE
 .idea/
 .vscode/
