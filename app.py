@@ -17,6 +17,8 @@ import logging
 import logging.handlers
 import os
 import queue
+import socket
+import sys
 import threading
 import time
 import tkinter as tk
@@ -33,6 +35,7 @@ log = logging.getLogger("app")
 APP_TITLE = "划词朗读"
 APP_DIR = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "SelectToSpeak")
+INSTANCE_PORT = 47613  # 单实例保护端口（仅本机回环）
 
 # ---------- 深色配色 ----------
 BG = "#1e1f22"
@@ -114,6 +117,29 @@ class SharedState:
                         msg=self.msg, msg_t=self.msg_t)
 
 
+def _try_bind_instance_port():
+    """绑定单实例端口。失败（端口已被占用）返回 None，表示已有实例。"""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        srv.bind(("127.0.0.1", INSTANCE_PORT))
+        srv.listen(1)
+        return srv
+    except OSError:
+        srv.close()
+        return None
+
+
+def _wake_existing_instance():
+    """通知已运行的实例把主窗口弹到前台。"""
+    try:
+        with socket.create_connection(
+                ("127.0.0.1", INSTANCE_PORT), timeout=1.0) as c:
+            c.sendall(b"SHOW")
+        return True
+    except OSError:
+        return False
+
+
 class App:
     def __init__(self):
         self.settings = Settings()
@@ -123,6 +149,18 @@ class App:
             enabled=self.settings["enabled"])
         self._ui_queue = queue.Queue()
 
+        self.root = tk.Tk()
+
+        # ---- 单实例保护：已有实例则唤醒其窗口并退出本次启动 ----
+        self._instance_srv = _try_bind_instance_port()
+        if self._instance_srv is None:
+            log.info("already running: waking existing instance and exiting")
+            _wake_existing_instance()
+            self.root.destroy()
+            raise SystemExit(0)
+        threading.Thread(target=self._instance_listener,
+                         daemon=True, name="instance-guard").start()
+
         self.speaker = Speaker(self.settings, on_state=self._on_tts_state)
         self.grabber = SelectionGrabber(
             on_text=self._on_text,
@@ -131,11 +169,24 @@ class App:
             dblclick_read=self.settings["dblclick_read"],
             enabled=self.settings["enabled"])
 
-        self.root = tk.Tk()
         self._build_ui()
         self.tray = self._build_tray()
         self._last_ui = None
         self._poll()
+
+    def _instance_listener(self):
+        """监听后续实例的唤醒请求，弹出主窗口。"""
+        while True:
+            try:
+                conn, _ = self._instance_srv.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.recv(64)
+                except OSError:
+                    pass
+            self.post(self.show_window)
 
     # ---------- 线程边界：其他线程 -> UI 队列 ----------
 
@@ -332,6 +383,10 @@ class App:
         except Exception:
             pass
         try:
+            self._instance_srv.close()
+        except Exception:
+            pass
+        try:
             self.tray.stop()
         except Exception:
             pass
@@ -461,13 +516,24 @@ class App:
                  self.grabber.enabled, self.grabber.auto_read,
                  self.grabber.dblclick_read,
                  self.settings["rate"], self.settings["volume"])
+        if not self.grabber.enabled:
+            # 上次退出时总开关是关的：明确提醒，避免"划词没反应"的困惑
+            self.root.after(800, lambda: self._tray_notify(
+                "监听处于关闭状态 · 按 Ctrl+F12 或点窗口「启动」开始朗读"))
         self.root.mainloop()
 
 
 def main():
     enable_dpi_awareness()
     setup_logging()
-    App().run()
+    try:
+        App().run()
+    except SystemExit:
+        raise
+    except Exception:
+        # pythonw 无控制台，任何崩溃必须落盘否则完全不可见
+        log.exception("app crashed")
+        raise
 
 
 if __name__ == "__main__":
