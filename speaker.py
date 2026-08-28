@@ -3,6 +3,8 @@
 - 独立 COM 线程：SAPI 的 COM 接口必须始终在同一线程使用，
   外部（UI / 监听线程）只通过线程安全的方法交互。
 - 中英文自动检测并切换语音（中文优先用 Huihui，英文用 Zira）。
+- 音色可固定：settings["voice"] 存语音描述（空 = 自动切换），
+  每次朗读前读取，切换即时生效。
 - 新朗读会立即打断旧朗读；stop() 可随时停止。
 - 语速 / 音量在每次朗读前从 settings 读取，改动即时生效。
 """
@@ -34,6 +36,30 @@ def detect_language(text):
     if cjk == 0 and latin > 0:
         return "en"
     return "zh"
+
+
+def list_system_voices():
+    """枚举系统 SAPI 语音（可在任意线程调用一次，如 UI 启动时）。
+
+    返回 [(描述, 名称)] 列表，如
+    [("Microsoft Huihui Desktop - Chinese (Simplified)", "Microsoft Huihui Desktop"), ...]
+    失败时返回空列表。
+    """
+    voices = []
+    try:
+        pythoncom.CoInitialize()
+        try:
+            v = win32com.client.Dispatch("SAPI.SpVoice")
+            vs = v.GetVoices()
+            for i in range(vs.Count):
+                item = vs.Item(i)
+                desc = item.GetDescription() or f"Voice {i}"
+                voices.append((desc, i))
+        finally:
+            pythoncom.CoUninitialize()
+    except Exception:
+        log.exception("list_system_voices failed")
+    return voices
 
 
 class Speaker:
@@ -103,28 +129,39 @@ class Speaker:
 
     @staticmethod
     def _collect_voices(voice):
-        """收集可用语音，返回 {"zh": index, "en": index}。"""
-        found = {}
+        """收集可用语音。
+
+        返回 {"zh": index, "en": index, "all": {描述: index}}。
+        "all" 供固定音色选择使用（含用户在 Windows 语音设置中加装的全部语音）。
+        """
+        found = {"zh": None, "en": None, "all": {}}
         try:
             vs = voice.GetVoices()
             for i in range(vs.Count):
-                desc = vs.Item(i).GetDescription() or ""
+                desc = vs.Item(i).GetDescription() or f"Voice {i}"
                 name = (vs.Item(i).GetAttribute("Name") or "")
+                found["all"][desc] = i
                 blob = f"{desc} {name}".lower()
                 if "chinese" in blob or "中文" in desc or "zh" in blob.lower():
-                    found.setdefault("zh", i)
+                    if found["zh"] is None:
+                        found["zh"] = i
                 elif "english" in blob:
-                    found.setdefault("en", i)
+                    if found["en"] is None:
+                        found["en"] = i
         except Exception:
             log.exception("collect voices failed")
         return found
 
     def _speak_once(self, voice, voices, text, gen):
-        lang = detect_language(text)
+        # 音色选择：settings["voice"] 非空则固定使用该音色，否则按语言自动
+        override = str(self.settings.get("voice") or "")
         try:
             voice.Rate = int(self.settings["rate"])
             voice.Volume = int(self.settings["volume"])
-            idx = voices.get(lang)
+            if override and override in voices["all"]:
+                idx = voices["all"][override]
+            else:
+                idx = voices.get(detect_language(text))
             if idx is not None:
                 voice.Voice = voice.GetVoices().Item(idx)
         except Exception:

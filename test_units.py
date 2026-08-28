@@ -106,9 +106,73 @@ def test_speaker():
     sp.stop()
 
 
+def test_voice_selection():
+    print("voice selection:")
+    from speaker import list_system_voices
+
+    voices = list_system_voices()
+    check("枚举到系统语音", len(voices) >= 2, f"voices={voices}")
+    descs = [d for d, _ in voices]
+    check("包含中文语音 Huihui",
+          any("Huihui" in d for d in descs), f"descs={descs}")
+    check("包含英文语音 Zira",
+          any("Zira" in d for d in descs), f"descs={descs}")
+
+    # 固定音色朗读：状态机正常流转 + 持久化
+    tmp = Settings(path=os.path.join(tempfile.mkdtemp(), "v.json"))
+    events = []
+    cv = threading.Condition()
+
+    def on_state(state, text):
+        with cv:
+            events.append(state)
+            cv.notify_all()
+
+    sp = Speaker(tmp, on_state=on_state)
+    tmp["voice"] = voices[0][0]   # 固定为第一个语音
+
+    def wait_for(target, timeout=8.0):
+        deadline = time.monotonic() + timeout
+        with cv:
+            while target not in events:
+                remain = deadline - time.monotonic()
+                if remain <= 0:
+                    return False
+                cv.wait(remain)
+            return True
+
+    sp.speak("固定音色朗读测试。Voice override test.")
+    ok = wait_for(STATE_SPEAKING) and wait_for(STATE_IDLE)
+    check("固定音色朗读正常", ok, f"events={events}")
+
+    # 切回自动模式
+    events.clear()
+    tmp["voice"] = ""
+    sp.speak("切回自动模式测试。")
+    ok2 = wait_for(STATE_SPEAKING) and wait_for(STATE_IDLE)
+    check("切回自动正常", ok2, f"events={events}")
+
+    # 无效音色名容错（回退自动，不崩溃）
+    events.clear()
+    tmp["voice"] = "不存在的语音NoSuchVoice"
+    sp.speak("无效音色容错测试。")
+    ok3 = wait_for(STATE_SPEAKING) and wait_for(STATE_IDLE)
+    check("无效音色名容错", ok3, f"events={events}")
+
+    # settings 持久化
+    tmp["voice"] = voices[0][0]
+    tmp2 = Settings(path=tmp.path)
+    check("voice 持久化", tmp2["voice"] == voices[0][0])
+    check("voice 默认空(自动)", Settings(
+        path=os.path.join(tempfile.mkdtemp(), "v2.json"))["voice"] == "")
+
+    sp.stop()
+
+
 if __name__ == "__main__":
     test_detect_language()
     test_clipboard()
     test_speaker()
+    test_voice_selection()
     print(f"\n结果: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

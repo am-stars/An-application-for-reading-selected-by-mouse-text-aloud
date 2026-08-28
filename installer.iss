@@ -3,7 +3,7 @@
 
 #define MyAppName "划词朗读"
 #define MyAppNameEn "SelectToSpeak"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "am-stars"
 #define MyAppURL "https://github.com/am-stars/An-application-for-reading-selected-by-mouse-text-aloud"
 #define MyAppExeName "SelectToSpeak.exe"
@@ -22,7 +22,7 @@ DisableProgramGroupPage=yes
 ; 每用户安装，无需管理员权限
 PrivilegesRequired=lowest
 OutputDir=dist\installer
-OutputBaseFilename=SelectToSpeak-Setup-1.0.0
+OutputBaseFilename=SelectToSpeak-Setup-1.1.0
 SetupIconFile=build-assets\app.ico
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}

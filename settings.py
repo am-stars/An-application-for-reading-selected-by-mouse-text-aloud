@@ -9,6 +9,7 @@ DEFAULTS = {
     "enabled": True,         # 总开关：关闭时忽略所有划词与热键（Ctrl+F12 除外）
     "auto_read": True,       # 鼠标拖拽选中后自动朗读
     "dblclick_read": True,   # 双击选词后自动朗读
+    "voice": "",             # 固定音色（SAPI 语音描述全名）；空 = 中英文自动切换
     "rate": 2,               # 语速 -10 ~ 10
     "volume": 100,           # 音量 0 ~ 100
     "max_chars": 2000,       # 单次朗读的最大字符数
@@ -43,6 +44,9 @@ class Settings:
 
     def __getitem__(self, key):
         return self.data[key]
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
 
     def __setitem__(self, key, value):
         if key in DEFAULTS:

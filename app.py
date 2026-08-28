@@ -22,13 +22,15 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 
 from PIL import Image, ImageDraw
 import pystray
 
 from grabber import SelectionGrabber
 from settings import Settings
-from speaker import Speaker, STATE_IDLE, STATE_SPEAKING, STATE_STOPPED
+from speaker import (Speaker, STATE_IDLE, STATE_SPEAKING, STATE_STOPPED,
+                     list_system_voices)
 
 log = logging.getLogger("app")
 
@@ -215,8 +217,8 @@ class App:
         r.title(APP_TITLE)
         r.configure(bg=BG)
         r.attributes("-topmost", True)
-        r.geometry("430x352")
-        r.minsize(430, 352)
+        r.geometry("430x396")
+        r.minsize(430, 396)
         r.protocol("WM_DELETE_WINDOW", self.hide_window)
 
         # 头部：状态点 + 标题 + 总开关 + 提示消息
@@ -260,6 +262,13 @@ class App:
         self._mk_stepper(row2, "语速", -10, 10, "rate")
         tk.Frame(row2, bg=BG, width=18).pack(side="left")
         self._mk_stepper(row2, "音量", 0, 100, "volume", step=10, fmt="{:d}%")
+
+        # 第三行：音色选择
+        row3 = tk.Frame(r, bg=BG)
+        row3.pack(fill="x", padx=16, pady=(10, 0))
+        tk.Label(row3, text="音色", fg=SUB, bg=BG,
+                 font=FONT_SMALL).pack(side="left")
+        self._build_voice_combo(row3)
 
         # 底部：热键说明 + 窗口按钮
         foot = tk.Frame(r, bg=BG)
@@ -310,6 +319,57 @@ class App:
         show = tk.Label(parent, text=fmt.format(state["val"]), fg=FG, bg=BG,
                         width=6, font=FONT_SMALL)
         show.pack(side="left", padx=(6, 0))
+
+    def _build_voice_combo(self, parent):
+        """音色下拉框：自动 + 系统全部 SAPI 语音（含后装的）。"""
+        self._voice_auto_label = "自动（中英文切换）"
+        # 启动时枚举一次系统语音；失败时仅剩"自动"选项
+        self._voices = list_system_voices()  # [(desc, index)]
+        # 显示名：取描述中 ' - ' 前的短名，便于下拉框展示
+        display_of = {}
+        for desc, _idx in self._voices:
+            display_of[desc] = desc.split(" - ")[0].strip()
+        # 显示名 -> 全描述（还原用）
+        self._display_to_desc = {v: k for k, v in display_of.items()}
+        options = [self._voice_auto_label] + list(self._display_to_desc)
+
+        # 深色 ttk.Combobox 样式
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Voice.TCombobox",
+                        fieldbackground=CARD, background=CARD_HOVER,
+                        foreground=FG, arrowcolor=FG, bordercolor=CARD,
+                        lightcolor=CARD, darkcolor=CARD, padding=3)
+        self.root.option_add("*TCombobox*Listbox.background", CARD)
+        self.root.option_add("*TCombobox*Listbox.foreground", FG)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "white")
+        self.root.option_add("*TCombobox*Listbox.font", FONT_SMALL)
+
+        current = str(self.settings.get("voice") or "")
+        if current not in display_of:
+            current = ""  # 语音已被卸载等 -> 回退自动
+        self._voice_var = tk.StringVar(
+            value=display_of.get(current, self._voice_auto_label))
+
+        combo = ttk.Combobox(
+            parent, textvariable=self._voice_var, values=options,
+            state="readonly", style="Voice.TCombobox", font=FONT_SMALL,
+            width=30, cursor="hand2")
+        combo.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        combo.bind("<<ComboboxSelected>>", self._on_voice_selected)
+
+    def _on_voice_selected(self, _event=None):
+        display = self._voice_var.get()
+        desc = self._display_to_desc.get(display, "")
+        self.settings["voice"] = desc  # 写入即持久化，下次朗读生效
+        if desc:
+            self.state.flash(f"音色：{display}")
+        else:
+            self.state.flash("音色：自动切换")
 
     # ---------- 动作（以下方法均在主线程 UI 队列中执行） ----------
 
